@@ -1,0 +1,267 @@
+import os
+from datetime import datetime
+import pandas as pd
+import streamlit as st
+
+# ==========================================
+# 1. КОНСТАНТЫ И ОПИСАНИЕ ЗАДАЧИ
+# ==========================================
+APP_TITLE = "Оценка риска просрочки по кредитному платежу"
+
+MODEL_MAPPING = {
+    "ML1: Логистическая регрессия": "ml1_logreg.pkl",
+}
+
+DATASET_TITLE = "Оценка риска просрочки по кредитному платежу"
+
+DOMAIN_DESCRIPTION = """
+**Цель задачи:** прогнозировать риск возникновения просрочки по кредитному платежу.
+"""
+
+FEATURES_DESCRIPTION = """
+- **funded_amnt** (числовой признак): общая сумма денежных средств, одобренная и выделенная заемщику.
+- **interest_rate** (числовой признак): годовая процентная ставка по кредиту (%).
+- **monthly_payment** (числовой признак): фиксированный ежемесячный платеж.
+- **grade** (категориальный порядковый признак): внутренний кредитный рейтинг (грейд) займа.
+- **tot_num_credit_lines** (числовой счетчик): общее количество всех кредитных линий заемщика.
+- **num_open_credit_lines** (числовой счетчик): количество действующих (открытых) кредитных линий.
+- **issue_date_year** (числовой признак): календарный год выдачи кредита.
+- **num_inq_in_12mths** (числовой счетчик): количество кредитных запросов за последние 12 месяцев.
+- **num_open_trades_in_6mths** (числовой счетчик): количество новых кредитных счетов за последние 6 месяцев.
+- **used_credit_share** (числовой признак): доля использованного возобновляемого кредитного лимита (utilization rate).
+- **total_credit_revolving_bal** (числовой признак): общий текущий баланс задолженности по возобновляемым линиям.
+- **initial_list_status** (категориальный бинарный признак): первоначальный статус размещения заявки.
+- **dept_paym_income_ratio** (числовой признак): коэффициент долговой нагрузки (DTI / debt-to-income).
+- **earliest_cr_line_year** (числовой признак): год открытия самой первой кредитной линии.
+- **verification_status** (категориальный признак): статус проверки дохода заемщика.
+- **home_ownership_status** (категориальный признак): статус владения жильем (RENT, OWN, MORTGAGE и др.).
+- **disbursement_method** (категориальный бинарный признак): способ выдачи заемных средств (Cash, DirectPay).
+- **annual_income** (числовой признак): заявленный годовой доход заемщика.
+- **loan_purpose** (категориальный признак): цель получения кредита.
+- **num_30+_delinq_in_2yrs** (числовой счетчик): количество просрочек 30+ дней за последние 2 года.
+- **fnum_derogatory_pub_rec** (числовой счетчик): количество негативных публичных записей.
+- **temp_length** (категориальный / числовой признак): трудовой стаж на текущем месте работы.
+- **fissue_date_month** (числовой / категориальный признак): календарный месяц выдачи кредита.
+- **region_code** (категориальный признак): укрупненный код региона проживания заемщика.
+- **addr_state** (категориальный признак): штат проживания заемщика в США.
+- **earliest_cr_line_month** (числовой / категориальный признак): месяц открытия самой первой кредитной линии.
+"""
+
+# Эталонные данные клиента-заглушки (используются, если файл не загружен или не читается)
+STUB_CLIENT_DATA = {
+    "client_id": "CLIENT-STUB-001",
+    "funded_amnt": 15000.0,
+    "interest_rate": 11.5,
+    "monthly_payment": 494.64,
+    "grade": "B",
+    "tot_num_credit_lines": 12,
+    "num_open_credit_lines": 6,
+    "issue_date_year": 2025,
+    "num_inq_in_12mths": 1,
+    "num_open_trades_in_6mths": 0,
+    "used_credit_share": 34.5,
+    "total_credit_revolving_bal": 8400.0,
+    "initial_list_status": "w",
+    "dept_paym_income_ratio": 16.2,
+    "earliest_cr_line_year": 2014,
+    "verification_status": "Verified",
+    "home_ownership_status": "MORTGAGE",
+    "disbursement_method": "Cash",
+    "annual_income": 78000.0,
+    "loan_purpose": "debt_consolidation",
+    "num_30+_delinq_in_2yrs": 0,
+    "fnum_derogatory_pub_rec": 0,
+    "temp_length": "5 years",
+    "fissue_date_month": 6,
+    "region_code": "900",
+    "addr_state": "CA",
+    "earliest_cr_line_month": 4,
+}
+
+
+# ==========================================
+# 2. ЗАГЛУШКА МОДЕЛИ (НИЧЕГО НЕ СЧИТАЕТ, НЕ ЛОМАЕТСЯ)
+# ==========================================
+class StubCreditModel:
+    """Минимальная заглушка модели с интерфейсом scikit-learn."""
+
+    def __init__(self, model_name: str = "StubModel"):
+        self.model_name = model_name
+
+    def predict(self, *args, **kwargs):
+        # 0 — низкий риск просрочки, 1 — высокий риск просрочки
+        return [0]
+
+    def predict_proba(self, *args, **kwargs):
+        # Возвращает фиктивные вероятности [P(без просрочки), P(просрочка)]
+        return [[0.82, 0.18]]
+
+
+@st.cache_resource
+def load_model_stub(selected_model_label: str):
+    # Позже здесь можно заменить на:
+    # model_path = os.path.join(BASE_DIR, MODEL_MAPPING[selected_model_label])
+    # return joblib.load(model_path)
+    return StubCreditModel(model_name=selected_model_label)
+
+
+# ==========================================
+# 3. ЗАГЛУШКА ЗАГРУЗКИ ФАЙЛА С ДАННЫМИ КЛИЕНТА
+# ==========================================
+def load_client_data_stub(uploaded_file) -> tuple[dict, str]:
+    """
+    Безопасно обрабатывает загруженный файл.
+    Если файл не передан или возникла ошибка чтения — возвращает словарь-заглушку.
+    """
+    if uploaded_file is None:
+        return STUB_CLIENT_DATA.copy(), "Файл не загружен — используются тестовые данные клиента (заглушка)."
+
+    try:
+        file_name = uploaded_file.name.lower()
+        if file_name.endswith(".csv"):
+            df = pd.read_csv(uploaded_file)
+            if not df.empty:
+                record = STUB_CLIENT_DATA.copy()
+                record.update(df.iloc[0].to_dict())
+                return record, f"Загружен CSV-файл: {uploaded_file.name} (взята 1-я запись)."
+        elif file_name.endswith((".xlsx", ".xls")):
+            df = pd.read_excel(uploaded_file)
+            if not df.empty:
+                record = STUB_CLIENT_DATA.copy()
+                record.update(df.iloc[0].to_dict())
+                return record, f"Загружен Excel-файл: {uploaded_file.name} (взята 1-я запись)."
+    except Exception:
+        # Заглушка гасит любые ошибки парсинга битых или нестандартных файлов
+        pass
+
+    fallback = STUB_CLIENT_DATA.copy()
+    fallback["client_id"] = f"FILE-{uploaded_file.name}"
+    return fallback, f"Файл «{uploaded_file.name}» принят в режиме заглушки (без парсинга содержимого)."
+
+
+# ==========================================
+# 4. ФОРМИРОВАНИЕ ЗАКЛЮЧЕНИЯ В ФОРМАТЕ .TXT
+# ==========================================
+def build_debt_conclusion_txt(client_data: dict, model_label: str, pred_class: int, risk_proba: float) -> str:
+    """Формирует текстовое заключение по клиентской задолженности для выгрузки в .txt."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    risk_verdict = (
+        "ВЫСОКИЙ РИСК ПРОСРОЧКИ (рекомендуется дополнительная проверка)"
+        if pred_class == 1
+        else "НИЗКИЙ РИСК ПРОСРОЧКИ (платежеспособность в пределах нормы)"
+    )
+
+    lines = [
+        "====================================================================",
+        "ЗАКЛЮЧЕНИЕ ПО КЛИЕНТСКОЙ ЗАДОЛЖЕННОСТИ И ОЦЕНКЕ КРЕДИТНОГО РИСКА",
+        "====================================================================",
+        f"Дата и время формирования: {now_str}",
+        f"Использованная модель:     {model_label} [РЕЖИМ ЗАГЛУШКИ]",
+        f"Идентификатор клиента:     {client_data.get('client_id', 'N/A')}",
+        "",
+        "1. ИТОГОВЫЙ ВЕРДИКТ МОДЕЛИ",
+        f"- Прогнозный класс:         {pred_class}",
+        f"- Вероятность просрочки:    {risk_proba * 100:.1f}%",
+        f"- Заключение:               {risk_verdict}",
+        "",
+        "2. КЛЮЧЕВЫЕ ПАРАМЕТРЫ ЗАЙМА И ЗАДОЛЖЕННОСТИ КЛИЕНТА",
+        f"- Сумма займа (funded_amnt):                 {client_data.get('funded_amnt')} $",
+        f"- Процентная ставка (interest_rate):         {client_data.get('interest_rate')} %",
+        f"- Ежемесячный платеж (monthly_payment):      {client_data.get('monthly_payment')} $",
+        f"- Кредитный грейд (grade):                   {client_data.get('grade')}",
+        f"- Годовой доход (annual_income):             {client_data.get('annual_income')} $",
+        f"- Долговая нагрузка DTI (dept_paym_income_ratio): {client_data.get('dept_paym_income_ratio')}%",
+        f"- Баланс возобновляемого долга (revolving_bal):   {client_data.get('total_credit_revolving_bal')} $",
+        f"- Доля исп. лимита (used_credit_share):      {client_data.get('used_credit_share')}%",
+        f"- Открытые / всего кредитных линий:          {client_data.get('num_open_credit_lines')} / {client_data.get('tot_num_credit_lines')}",
+        f"- Просрочки 30+ дней за 2 года:              {client_data.get('num_30+_delinq_in_2yrs')}",
+        f"- Негативные публичные записи:               {client_data.get('fnum_derogatory_pub_rec')}",
+        f"- Цель кредита (loan_purpose):               {client_data.get('loan_purpose')}",
+        f"- Статус жилья / верификации:                {client_data.get('home_ownership_status')} / {client_data.get('verification_status')}",
+        "",
+        "3. РЕКОМЕНДАЦИЯ ПО УПРАВЛЕНИЮ ЗАДОЛЖЕННОСТЬЮ",
+        "- Стандартный мониторинг графика платежей согласно договору.",
+        "- Примечание: документ сформирован тестовой заглушкой интерфейса.",
+        "====================================================================",
+    ]
+    return "\n".join(lines)
+
+
+# ==========================================
+# 5. ИНТЕРФЕЙС STREAMLIT
+# ==========================================
+st.set_page_config(
+    page_title=APP_TITLE,
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+st.sidebar.title("Навигация")
+page = st.sidebar.radio(
+    "Раздел",
+    ["Оценка клиента и заключение", "Описание признаков"],
+)
+
+selected_model_name = st.sidebar.selectbox(
+    "Модель",
+    list(MODEL_MAPPING.keys()),
+)
+
+st.title(DATASET_TITLE)
+st.markdown(DOMAIN_DESCRIPTION)
+
+if page == "Описание признаков":
+    st.subheader("Справочник признаков датасета")
+    st.markdown(FEATURES_DESCRIPTION)
+else:
+    st.subheader("1. Загрузка файла с данными о клиенте")
+    uploaded_file = st.file_uploader(
+        "Загрузите файл клиента (CSV, Excel или любой тестовый файл — необязательно)",
+        type=None,
+    )
+
+    client_data, status_msg = load_client_data_stub(uploaded_file)
+    st.info(status_msg)
+
+    with st.expander("Просмотр и ручная корректировка данных клиента", expanded=False):
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            client_data["funded_amnt"] = st.number_input("funded_amnt", value=float(client_data["funded_amnt"]))
+            client_data["interest_rate"] = st.number_input("interest_rate", value=float(client_data["interest_rate"]))
+            client_data["monthly_payment"] = st.number_input("monthly_payment", value=float(client_data["monthly_payment"]))
+        with col2:
+            client_data["annual_income"] = st.number_input("annual_income", value=float(client_data["annual_income"]))
+            client_data["dept_paym_income_ratio"] = st.number_input("dept_paym_income_ratio", value=float(client_data["dept_paym_income_ratio"]))
+            client_data["total_credit_revolving_bal"] = st.number_input("total_credit_revolving_bal", value=float(client_data["total_credit_revolving_bal"]))
+        with col3:
+            client_data["grade"] = st.text_input("grade", value=str(client_data["grade"]))
+            client_data["num_30+_delinq_in_2yrs"] = st.number_input("num_30+_delinq_in_2yrs", value=int(client_data["num_30+_delinq_in_2yrs"]))
+            client_data["loan_purpose"] = st.text_input("loan_purpose", value=str(client_data["loan_purpose"]))
+
+    st.subheader("2. Расчет и формирование заключения по задолженности")
+    if st.button("Сформировать заключение", type="primary"):
+        model = load_model_stub(selected_model_name)
+
+        # Вызов модели-заглушки без сложных расчетов
+        df_input = pd.DataFrame([client_data])
+        pred_class = int(model.predict(df_input)[0])
+        risk_proba = float(model.predict_proba(df_input)[0][1])
+
+        report_txt = build_debt_conclusion_txt(
+            client_data=client_data,
+            model_label=selected_model_name,
+            pred_class=pred_class,
+            risk_proba=risk_proba,
+        )
+
+        st.success("Заключение успешно сформировано (режим заглушки).")
+        st.text_area("Предпросмотр заключения (.txt)", value=report_txt, height=340)
+
+        st.download_button(
+            label="Скачать заключение (.txt)",
+            data=report_txt.encode("utf-8"),
+            file_name=f"conclusion_{client_data.get('client_id', 'client')}.txt",
+            mime="text/plain",
+        )
